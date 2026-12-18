@@ -100,7 +100,7 @@ jobs:
     needs: [build_frontend]
     runs-on: ubuntu-22.04
     env:
-      RUST_MIN_STACK: 2097152
+      RUST_MIN_STACK: 16777216
     strategy:
       fail-fast: false
       matrix:
