@@ -14,6 +14,7 @@ on:
         options:
           - all
           - mipsel
+          - mipsel-32bit
           - armv7
       create_release:
         description: 'Create GitHub Release'
@@ -95,9 +96,11 @@ jobs:
           retention-days: 1
 
   build_targets:
-    name: Build (${{ matrix.target }})
+    name: Build (${{ matrix.arch_name }})
     needs: [build_frontend]
     runs-on: ubuntu-22.04
+    env:
+      RUST_MIN_STACK: 2097152
     strategy:
       fail-fast: false
       matrix:
@@ -105,11 +108,20 @@ jobs:
           - arch_name: mipsel
             target: mipsel-unknown-linux-musl
             rust_channel: nightly
+            rust_components: ""
             rustflags_extra: '"-C", "target-cpu=mips32r2", "-C", "link-arg=-static"'
+            build_mode: cross_mipsel
+          - arch_name: mipsel-32bit
+            target: mipsel-unknown-linux-musl
+            rust_channel: nightly
+            rust_components: rust-src
+            build_mode: native_mipsel_32bit
           - arch_name: armv7
             target: armv7-unknown-linux-musleabihf
             rust_channel: stable
+            rust_components: ""
             rustflags_extra: '"-C", "target-feature=+crt-static", "-C", "link-arg=-static"'
+            build_mode: cross_armv7
     steps:
       - name: Checkout
         if: ${{ inputs.arch == 'all' || inputs.arch == matrix.arch_name || inputs.arch == '' }}
@@ -120,19 +132,14 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: ${{ matrix.rust_channel }}
+          components: ${{ matrix.rust_components }}
 
       - name: Cache build artifacts
         if: ${{ inputs.arch == 'all' || inputs.arch == matrix.arch_name || inputs.arch == '' }}
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: . -> target
-          key: cross-${{ matrix.target }}-${{ hashFiles('Cross.toml') }}
-
-      - name: Install cross
-        if: ${{ inputs.arch == 'all' || inputs.arch == matrix.arch_name || inputs.arch == '' }}
-        uses: taiki-e/install-action@v2
-        with:
-          tool: cross
+          key: build-${{ matrix.arch_name }}-${{ hashFiles('Cross.toml') }}
 
       - name: Download prebuilt web frontend
         if: ${{ inputs.arch == 'all' || inputs.arch == matrix.arch_name || inputs.arch == '' }}
@@ -148,48 +155,155 @@ jobs:
           name: scriptlets-resources
           path: privaxy/prebuilt
 
+      # 1. Preparing toolchain for 32-bit MIPSEL (Padavan / MT7620A)
+      - name: Prepare MIPSEL 32-bit Toolchain and libunwind
+        if: ${{ (inputs.arch == 'all' || inputs.arch == 'mipsel-32bit' || inputs.arch == '') && matrix.build_mode == 'native_mipsel_32bit' }}
+        run: |
+          wget -q https://github.com/NordSecurity/rust_build_utils/releases/download/mirror_mipsel-linux-muslsf-cross.tgz/mipsel-linux-muslsf-cross.tgz
+          tar -xzf mipsel-linux-muslsf-cross.tgz
+          TOOLCHAIN_ROOT=$(pwd)/mipsel-linux-muslsf-cross
+
+          GCC_DIR=$(find "$TOOLCHAIN_ROOT" -name "libgcc.a" -exec dirname {} \; | head -n 1)
+          MUSL_DIR="$TOOLCHAIN_ROOT/mipsel-linux-muslsf/lib"
+
+          echo "TOOLCHAIN_ROOT=$TOOLCHAIN_ROOT" >> $GITHUB_ENV
+          echo "GCC_LIB_DIR=$GCC_DIR" >> $GITHUB_ENV
+          echo "MUSL_LIB_DIR=$MUSL_DIR" >> $GITHUB_ENV
+
+          wget -q https://github.com/libunwind/libunwind/releases/download/v1.8.3/libunwind-1.8.3.tar.gz
+          tar -xzf libunwind-1.8.3.tar.gz
+          cd libunwind-1.8.3
+
+          sed -i.bak -e '/^#include <endian.h>/d' -e '/^# if __BYTE_ORDER == __BIG_ENDIAN/,/^# endif/c\# undef __BYTE_ORDER__\n# undef __ORDER_BIG_ENDIAN__\n# define OFFSET 0' src/mips/getcontext.S
+
+          ./configure --host=mipsel-linux-muslsf \
+            --enable-static \
+            --disable-coredump \
+            --disable-shared \
+            --disable-tests \
+            CC="$TOOLCHAIN_ROOT/bin/mipsel-linux-muslsf-gcc" \
+            CCAS="$TOOLCHAIN_ROOT/bin/mipsel-linux-muslsf-gcc" \
+            CCASFLAGS="-c"
+
+          make -C src -j$(nproc)
+          echo "LIBUNWIND_DIR=$(pwd)/src/.libs" >> $GITHUB_ENV
+          cd ..
+
+          ln -s "$GCC_DIR/libgcc.a" "$GCC_DIR/libgcc_eh.a" || true
+
+      # 2. Installing cross for standard MIPSEL and ARMv7
+      - name: Install cross
+        if: ${{ (inputs.arch == 'all' || inputs.arch == matrix.arch_name || inputs.arch == '') && matrix.build_mode != 'native_mipsel_32bit' }}
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cross
+
+      # 3. Setting .cargo/config.toml depending on the mode
       - name: Configure Cargo target flags
         if: ${{ inputs.arch == 'all' || inputs.arch == matrix.arch_name || inputs.arch == '' }}
+        env:
+          BUILD_MODE: ${{ matrix.build_mode }}
         run: |
           python3 - <<'PY'
-          config = """
-          [target.mipsel-unknown-linux-musl]
-          linker = "mipsel-linux-musl-gcc"
-          rustflags = [
-            "-C", "relocation-model=static",
-            "-C", "target-cpu=mips32r2",
-            "-C", "link-arg=-static",
-            "-C", "link-arg=-Wl,--no-dynamic-linker",
-            "-C", "strip=symbols",
-            "-C", "codegen-units=1",
-            "-C", "opt-level=3",
-            "-C", "lto=thin"
-          ]
-
-          [target.armv7-unknown-linux-musleabihf]
-          rustflags = [
-            "-C", "relocation-model=static",
-            "-C", "target-feature=+crt-static",
-            "-C", "link-arg=-static",
-            "-C", "strip=symbols",
-            "-C", "codegen-units=1",
-            "-C", "opt-level=3",
-            "-C", "lto=thin"
-          ]
-          """
+          import os
+          mode = os.environ["BUILD_MODE"]
+          if mode == "cross_mipsel":
+              config = """
+              [target.mipsel-unknown-linux-musl]
+              linker = "mipsel-linux-musl-gcc"
+              rustflags = [
+                "-C", "relocation-model=static",
+                "-C", "target-cpu=mips32r2",
+                "-C", "link-arg=-static",
+                "-C", "link-arg=-Wl,--no-dynamic-linker",
+                "-C", "strip=symbols",
+                "-C", "codegen-units=1",
+                "-C", "opt-level=3",
+                "-C", "lto=thin"
+              ]
+              """
+          elif mode == "cross_armv7":
+              config = """
+              [target.armv7-unknown-linux-musleabihf]
+              rustflags = [
+                "-C", "relocation-model=static",
+                "-C", "target-feature=+crt-static",
+                "-C", "link-arg=-static",
+                "-C", "strip=symbols",
+                "-C", "codegen-units=1",
+                "-C", "opt-level=3",
+                "-C", "lto=thin"
+              ]
+              """
+          else:
+              config = ""
           with open(".cargo/config.toml", "w") as f:
               f.write(config.strip() + "\n")
           PY
 
-      - name: Build server
-        if: ${{ inputs.arch == 'all' || inputs.arch == matrix.arch_name || inputs.arch == '' }}
+      # 4А. Building 32-bit MIPSEL (without 64-bit atomic)
+      - name: Build server (MIPSEL 32-bit)
+        if: ${{ (inputs.arch == 'all' || inputs.arch == 'mipsel-32bit' || inputs.arch == '') && matrix.build_mode == 'native_mipsel_32bit' }}
+        env:
+          RUST_BACKTRACE: 0
+          CC_mipsel_unknown_linux_musl: ${{ env.TOOLCHAIN_ROOT }}/bin/mipsel-linux-muslsf-gcc
+          CXX_mipsel_unknown_linux_musl: ${{ env.TOOLCHAIN_ROOT }}/bin/mipsel-linux-muslsf-g++
+          CMAKE_C_COMPILER_mipsel_unknown_linux_musl: ${{ env.TOOLCHAIN_ROOT }}/bin/mipsel-linux-muslsf-gcc
+          CMAKE_CXX_COMPILER_mipsel_unknown_linux_musl: ${{ env.TOOLCHAIN_ROOT }}/bin/mipsel-linux-muslsf-g++
+          CFLAGS_mipsel_unknown_linux_musl: "-march=24kec -mtune=24kec -msoft-float"
+        run: |
+          TOOLCHAIN_BIN=${{ env.TOOLCHAIN_ROOT }}/bin/mipsel-linux-muslsf-gcc
+
+          export RUSTFLAGS="-Z unstable-options \
+            -C panic=immediate-abort \
+            -C target-cpu=mips32r2 \
+            -C target-feature=+mips32r2,+soft-float,+crt-static \
+            -C linker=$TOOLCHAIN_BIN \
+            -C force-unwind-tables=no \
+            -C link-self-contained=no \
+            -C relocation-model=static \
+            -C codegen-units=1 \
+            -C opt-level=3 \
+            -C lto=thin \
+            -C link-arg=-static \
+            -C link-arg=-Wl,-Bstatic \
+            -C link-arg=-static-libgcc \
+            -C link-arg=-L${{ env.MUSL_LIB_DIR }} \
+            -C link-arg=-L${{ env.GCC_LIB_DIR }} \
+            -C link-arg=-L${{ env.LIBUNWIND_DIR }} \
+            -C link-arg=-Wl,--start-group \
+            -C link-arg=-lunwind \
+            -C link-arg=-lunwind-mips \
+            -C link-arg=-lgcc \
+            -C link-arg=-lgcc_eh \
+            -C link-arg=-lc \
+            -C link-arg=-s \
+            -C link-arg=-Wl,--end-group \
+            --cfg=force_disable_atomic64 \
+            --cfg=tokio_unstable \
+            --cfg=ring_force_no_asm"
+
+          cargo build \
+            --target mipsel-unknown-linux-musl \
+            --release \
+            --bin privaxy \
+            --target-dir target \
+            -Z build-std=std,panic_abort
+
+      # 4B. Assembly via cross (standard MIPSEL and ARMv7)
+      - name: Build server (cross)
+        if: ${{ (inputs.arch == 'all' || inputs.arch == matrix.arch_name || inputs.arch == '') && matrix.build_mode != 'native_mipsel_32bit' }}
         run: cross build --release --target ${{ matrix.target }} --bin privaxy --target-dir target
+
+      - name: Verify binary
+        if: ${{ inputs.arch == 'all' || inputs.arch == matrix.arch_name || inputs.arch == '' }}
+        run: file target/${{ matrix.target }}/release/privaxy
 
       - name: Upload artifact
         if: ${{ inputs.arch == 'all' || inputs.arch == matrix.arch_name || inputs.arch == '' }}
         uses: actions/upload-artifact@v7
         with:
-          name: privaxy-${{ matrix.target }}
+          name: privaxy-${{ matrix.arch_name }}-${{ matrix.target }}
           path: target/${{ matrix.target }}/release/privaxy
 
   release:
@@ -236,7 +350,6 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('v{0}', steps.version.outputs.pkg_version) }}
-          body_path: RELEASE.md
           files: ./release-assets/*
           generate_release_notes: true
           fail_on_unmatched_files: true
