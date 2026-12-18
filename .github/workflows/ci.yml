@@ -7,7 +7,7 @@ jobs:
     name: Build for Mipsel (GNU/Padavan)
     runs-on: ubuntu-latest
     env:
-      RUST_MIN_STACK: 2097152
+      RUST_MIN_STACK: 16777216
     strategy:
       matrix:
         target: [mipsel-unknown-linux-musl]
