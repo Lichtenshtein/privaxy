@@ -156,7 +156,6 @@ jobs:
           [target.mipsel-unknown-linux-musl]
           linker = "mipsel-linux-musl-gcc"
           rustflags = [
-            "-C", "target-feature=+crt-static",
             "-C", "relocation-model=static",
             "-C", "target-cpu=mips32r2",
             "-C", "link-arg=-static",
