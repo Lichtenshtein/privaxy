@@ -250,12 +250,12 @@ jobs:
           CXX_mipsel_unknown_linux_musl: ${{ env.TOOLCHAIN_ROOT }}/bin/mipsel-linux-muslsf-g++
           CMAKE_C_COMPILER_mipsel_unknown_linux_musl: ${{ env.TOOLCHAIN_ROOT }}/bin/mipsel-linux-muslsf-gcc
           CMAKE_CXX_COMPILER_mipsel_unknown_linux_musl: ${{ env.TOOLCHAIN_ROOT }}/bin/mipsel-linux-muslsf-g++
-          CFLAGS_mipsel_unknown_linux_musl: "-march=24kec -mtune=24kec -msoft-float"
+          CFLAGS_mipsel_unknown_linux_musl: "-march=24kec -mtune=24kec -msoft-float -Os"
         run: |
           TOOLCHAIN_BIN=${{ env.TOOLCHAIN_ROOT }}/bin/mipsel-linux-muslsf-gcc
 
           export RUSTFLAGS="-Z unstable-options \
-            -C panic=abort \
+            -C panic=immediate-abort \
             -C target-cpu=mips32r2 \
             -C target-feature=+crt-static \
             -Z llvm-target-feature=+mips32r2,+soft-float \
@@ -265,8 +265,8 @@ jobs:
             -C relocation-model=static \
             -C strip=symbols \
             -C codegen-units=1 \
-            -C opt-level=3 \
-            -C lto=thin \
+            -C opt-level=z \
+            -C lto=fat \
             -C link-arg=-static \
             -C link-arg=-Wl,-Bstatic \
             -C link-arg=-static-libgcc \
@@ -279,6 +279,7 @@ jobs:
             -C link-arg=-lgcc \
             -C link-arg=-lgcc_eh \
             -C link-arg=-lc \
+            -C link-arg=-s \
             -C link-arg=-Wl,--end-group \
             --cfg=tokio_unstable \
             --cfg=ring_force_no_asm"
@@ -289,6 +290,9 @@ jobs:
             --bin privaxy \
             --target-dir target \
             -Z build-std=std
+
+          # Hard stripping of all unused ELF sections with standard strip from the toolchain
+          ${{ env.TOOLCHAIN_ROOT }}/bin/mipsel-linux-muslsf-strip --strip-all target/mipsel-unknown-linux-musl/release/privaxy
 
       # 4B. Assembly via cross (standard MIPSEL and ARMv7)
       - name: Build server (cross)
