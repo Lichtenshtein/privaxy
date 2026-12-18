@@ -255,13 +255,15 @@ jobs:
           TOOLCHAIN_BIN=${{ env.TOOLCHAIN_ROOT }}/bin/mipsel-linux-muslsf-gcc
 
           export RUSTFLAGS="-Z unstable-options \
-            -C panic=immediate-abort \
+            -C panic=abort \
             -C target-cpu=mips32r2 \
-            -C target-feature=+mips32r2,+soft-float,+crt-static \
+            -C target-feature=+crt-static \
+            -Z llvm-target-feature=+mips32r2,+soft-float \
             -C linker=$TOOLCHAIN_BIN \
             -C force-unwind-tables=no \
             -C link-self-contained=no \
             -C relocation-model=static \
+            -C strip=symbols \
             -C codegen-units=1 \
             -C opt-level=3 \
             -C lto=thin \
@@ -277,9 +279,7 @@ jobs:
             -C link-arg=-lgcc \
             -C link-arg=-lgcc_eh \
             -C link-arg=-lc \
-            -C link-arg=-s \
             -C link-arg=-Wl,--end-group \
-            --cfg=force_disable_atomic64 \
             --cfg=tokio_unstable \
             --cfg=ring_force_no_asm"
 
@@ -288,7 +288,7 @@ jobs:
             --release \
             --bin privaxy \
             --target-dir target \
-            -Z build-std=std,panic_abort
+            -Z build-std=std
 
       # 4B. Assembly via cross (standard MIPSEL and ARMv7)
       - name: Build server (cross)
