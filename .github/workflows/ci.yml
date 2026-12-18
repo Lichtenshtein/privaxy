@@ -1,7 +1,25 @@
 name: CI
 
 on:
+  push:
+    tags:
+      - 'v*'
   workflow_dispatch:
+    inputs:
+      arch:
+        description: 'Select architecture'
+        required: true
+        default: 'mipsel'
+        type: choice
+        options:
+          - all
+          - mipsel
+          - armv7
+      create_release:
+        description: 'Create GitHub Release'
+        required: false
+        default: false
+        type: boolean
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -11,7 +29,7 @@ permissions:
   contents: read
 
 env:
-  COMMON_RUST_OPTS: "-C target-feature=+crt-static -C relocation-model=static -C strip=debuginfo -C codegen-units=1 -C opt-level=3 -C lto=thin"
+  COMMON_RUST_OPTS: "-C relocation-model=static -C strip=debuginfo -C codegen-units=1 -C opt-level=3 -C lto=thin"
 
 jobs:
   build_frontend:
@@ -84,93 +102,113 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - target: mipsel-unknown-linux-musl
+          - arch_name: mipsel
+            target: mipsel-unknown-linux-musl
             rust_channel: nightly
-            cpu_flag: "-C target-cpu=24kec"
+            cpu_flag: "-C target-cpu=mips32r2"
             c_flags: "-march=24kec -mtune=24kec -msoft-float"
-          - target: armv7-unknown-linux-musleabihf
+          - arch_name: armv7
+            target: armv7-unknown-linux-musleabihf
             rust_channel: stable
-            cpu_flag: ""
+            cpu_flag: "-C target-feature=+crt-static"
             c_flags: ""
     steps:
       - name: Checkout
+        if: ${{ inputs.arch == 'all' || inputs.arch == matrix.arch_name || inputs.arch == '' }}
         uses: actions/checkout@v6
 
       - name: Install rust
+        if: ${{ inputs.arch == 'all' || inputs.arch == matrix.arch_name || inputs.arch == '' }}
         uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: ${{ matrix.rust_channel }}
 
       - name: Cache build artifacts
+        if: ${{ inputs.arch == 'all' || inputs.arch == matrix.arch_name || inputs.arch == '' }}
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: . -> target
           key: cross-${{ matrix.target }}-${{ hashFiles('Cross.toml') }}
 
       - name: Install cross
+        if: ${{ inputs.arch == 'all' || inputs.arch == matrix.arch_name || inputs.arch == '' }}
         uses: taiki-e/install-action@v2
         with:
           tool: cross
 
       - name: Download prebuilt web frontend
+        if: ${{ inputs.arch == 'all' || inputs.arch == matrix.arch_name || inputs.arch == '' }}
         uses: actions/download-artifact@v4
         with:
           name: web_frontend-dist
           path: web_frontend/dist
 
       - name: Download prebuilt scriptlets resource
+        if: ${{ inputs.arch == 'all' || inputs.arch == matrix.arch_name || inputs.arch == '' }}
         uses: actions/download-artifact@v4
         with:
           name: scriptlets-resources
           path: privaxy/prebuilt
 
       - name: Build server
+        if: ${{ inputs.arch == 'all' || inputs.arch == matrix.arch_name || inputs.arch == '' }}
         env:
           RUSTFLAGS: "${{ env.COMMON_RUST_OPTS }} ${{ matrix.cpu_flag }}"
           CFLAGS: "${{ matrix.c_flags }}"
         run: cross build --release --target ${{ matrix.target }} --bin privaxy --target-dir target
 
       - name: Upload artifact
+        if: ${{ inputs.arch == 'all' || inputs.arch == matrix.arch_name || inputs.arch == '' }}
         uses: actions/upload-artifact@v4
         with:
           name: privaxy-${{ matrix.target }}
           path: target/${{ matrix.target }}/release/privaxy
 
-#  release:
-#    name: Create GitHub Release
-#    needs: [image_meta, ci, ci_mips, image_merge]
-#    runs-on: ubuntu-latest
-#    if: startsWith(github.ref, 'refs/tags/v')
-#    permissions:
-#      contents: write
-#    steps:
-#      - name: Checkout release notes
-#        uses: actions/checkout@v6
-#
-#      - name: Download all artifacts
-#        uses: actions/download-artifact@v4
-#        with:
-#          path: ./artifacts
-#          pattern: privaxy-*
-#          merge-multiple: false
-#      - name: Flatten artifacts for release
-#        env:
-#          PKG_VERSION: ${{ needs.image_meta.outputs.package_version }}
-#        run: |
-#          mkdir ./release-assets
-#          for dir in ./artifacts/privaxy-*/; do
-#            [ -f "$dir/privaxy" ] || continue
-#            target=$(basename "$dir" | sed 's/^privaxy-//')
-#            cp "$dir/privaxy" "./release-assets/privaxy-${PKG_VERSION}-${target}"
-#          done
-#          find ./artifacts -name '*.deb' -exec cp {} ./release-assets/ \;
-#          find ./artifacts -name '*.rpm' -exec cp {} ./release-assets/ \;
-#
-#      - name: Create release
-#        uses: softprops/action-gh-release@v2
-#        with:
-#          body_path: RELEASE.md
-#          files: ./release-assets/*
-#          generate_release_notes: true
-#          fail_on_unmatched_files: true
-#
+  release:
+    name: Create GitHub Release
+    needs: [build_targets]
+    runs-on: ubuntu-latest
+    if: ${{ startsWith(github.ref, 'refs/tags/v') || inputs.create_release == true }}
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout release notes
+        uses: actions/checkout@v6
+
+      - name: Get package version
+        id: version
+        run: |
+          python3 - <<'PY'
+          import os, tomllib
+          with open("privaxy/Cargo.toml", "rb") as f:
+              version = tomllib.load(f)["package"]["version"]
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              print(f"pkg_version={version}", file=out)
+          PY
+
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: ./artifacts
+          pattern: privaxy-*
+          merge-multiple: false
+
+      - name: Flatten artifacts for release
+        env:
+          PKG_VERSION: ${{ steps.version.outputs.pkg_version }}
+        run: |
+          mkdir -p ./release-assets
+          for dir in ./artifacts/privaxy-*/; do
+            [ -f "$dir/privaxy" ] || continue
+            target=$(basename "$dir" | sed 's/^privaxy-//')
+            cp "$dir/privaxy" "./release-assets/privaxy-${PKG_VERSION}-${target}"
+          done
+
+      - name: Create release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('v{0}', steps.version.outputs.pkg_version) }}
+          body_path: RELEASE.md
+          files: ./release-assets/*
+          generate_release_notes: true
+          fail_on_unmatched_files: true
