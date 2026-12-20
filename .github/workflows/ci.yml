@@ -9,7 +9,7 @@ on:
       arch:
         description: 'Select architecture'
         required: true
-        default: 'mipsel'
+        default: 'mipsel-32bit'
         type: choice
         options:
           - all
